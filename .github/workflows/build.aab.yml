@@ -1,42 +1,120 @@
+name: Build Signed AAB
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-aab:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+          cache: "gradle"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Fix Launcher PNG Icons from Source Image
+      - name: Prepare Clean Launcher Icons
         run: |
           pip install pillow
           python - << 'EOF'
-          import os
+          import glob, os
           from PIL import Image, ImageDraw
 
-          src = "coaide_icon.jpg"
-          if not os.path.exists(src):
-              raise FileNotFoundError("coaide_icon.jpg nahi mili")
+          candidates = [
+              "coaide_icon.jpg",
+              "coaide_icon.png",
+              "1000001323.jpg",
+              "icon.png",
+              "icon.jpg",
+          ] + glob.glob("**/coaide_icon.*", recursive=True) + glob.glob("**/1000001323.*", recursive=True)
 
-          img = Image.open(src).convert("RGBA")
-          w, h = img.size
-          side = min(w, h)
-          square = img.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2))
+          src = next((p for p in candidates if os.path.isfile(p)), None)
+          print("Icon source found:", src)
 
-          sizes = {
-              "mdpi": 48,
-              "hdpi": 72,
-              "xhdpi": 96,
-              "xxhdpi": 144,
-              "xxxhdpi": 192,
-          }
+          if src:
+              img = Image.open(src).convert("RGBA")
+              w, h = img.size
+              side = min(w, h)
+              square = img.crop(((w - side) // 2, (h - side) // 2, (w + side) // 2, (h + side) // 2))
 
-          for density, px in sizes.items():
-              out_dir = f"app/src/main/res/mipmap-{density}"
-              os.makedirs(out_dir, exist_ok=True)
+              sizes = {
+                  "mdpi": 48,
+                  "hdpi": 72,
+                  "xhdpi": 96,
+                  "xxhdpi": 144,
+                  "xxxhdpi": 192,
+              }
 
-              icon_sq = square.resize((px, px), Image.Resampling.LANCZOS)
-              icon_sq.save(os.path.join(out_dir, "ic_launcher.png"), format="PNG")
+              for density, px in sizes.items():
+                  out_dir = f"app/src/main/res/mipmap-{density}"
+                  os.makedirs(out_dir, exist_ok=True)
 
-              mask = Image.new("L", (px, px), 0)
-              ImageDraw.Draw(mask).ellipse((0, 0, px - 1, px - 1), fill=255)
-              round_img = Image.new("RGBA", (px, px), (0, 0, 0, 0))
-              round_img.paste(icon_sq, (0, 0), mask)
-              round_img.save(os.path.join(out_dir, "ic_launcher_round.png"), format="PNG")
+                  icon_sq = square.resize((px, px), Image.Resampling.LANCZOS)
+                  icon_sq.save(os.path.join(out_dir, "ic_launcher.png"), format="PNG")
+
+                  mask = Image.new("L", (px, px), 0)
+                  ImageDraw.Draw(mask).ellipse((0, 0, px - 1, px - 1), fill=255)
+                  round_img = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+                  round_img.paste(icon_sq, (0, 0), mask)
+                  round_img.save(os.path.join(out_dir, "ic_launcher_round.png"), format="PNG")
+          else:
+              # Remove any broken/corrupt placeholder PNGs if source image is missing
+              for bad in glob.glob("app/src/main/res/mipmap-*/ic_launcher*.png"):
+                  try:
+                      with Image.open(bad) as im:
+                          im.verify()
+                  except Exception:
+                      print("Removing invalid PNG:", bad)
+                      os.remove(bad)
           EOF
+
+      - name: Decode Release Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Error: RELEASE_KEYSTORE_BASE64 secret missing hai."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > coaide-release.jks
+
+      - name: Build Release AAB
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          gradle bundleRelease --no-daemon --refresh-dependencies \
+            -PAPP_CLIENT_TOKEN="${{ secrets.APP_CLIENT_TOKEN }}" \
+            -PRELEASE_STORE_FILE="coaide-release.jks" \
+            -PRELEASE_STORE_PASSWORD="$RELEASE_STORE_PASSWORD" \
+            -PRELEASE_KEY_ALIAS="$RELEASE_KEY_ALIAS" \
+            -PRELEASE_KEY_PASSWORD="$RELEASE_KEY_PASSWORD"
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f coaide-release.jks
+
+      - name: Upload Release AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: coaide-release-aab
+          path: app/build/outputs/bundle/release/app-release.aab
