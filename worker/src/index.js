@@ -27,9 +27,16 @@ export default {
       return jsonResponse({ error: "Invalid JSON body" }, 400);
     }
 
-    const requestedModel = typeof body.model === "string" && body.model.trim()
+    const rawRequestedModel = typeof body.model === "string" && body.model.trim()
       ? body.model.trim()
       : null;
+
+    // Ignore deprecated/broken model if sent by client
+    const requestedModel =
+      rawRequestedModel && rawRequestedModel.toLowerCase() !== "llama-3.3-70b-versatile"
+        ? rawRequestedModel
+        : null;
+
     const mode = typeof body.mode === "string" ? body.mode.toLowerCase() : "auto";
     const maxTokens = typeof body.max_tokens === "number" && body.max_tokens > 0
       ? Math.min(body.max_tokens, 4096)
@@ -129,11 +136,15 @@ function buildCandidateModels({ requestedModel, hasVision, env }) {
       "meta-llama/llama-4-maverick-17b-128e-instruct"
     );
   } else {
-    if (env.GROQ_CHAT_MODEL) list.push(env.GROQ_CHAT_MODEL);
+    const envModel =
+      env.GROQ_CHAT_MODEL && env.GROQ_CHAT_MODEL.toLowerCase() !== "llama-3.3-70b-versatile"
+        ? env.GROQ_CHAT_MODEL
+        : null;
+    if (envModel) list.push(envModel);
+
     list.push(
       "llama-3.1-8b-instant",
-      "qwen/qwen3-32b",
-      "llama-3.3-70b-versatile"
+      "qwen/qwen3-32b"
     );
   }
 
