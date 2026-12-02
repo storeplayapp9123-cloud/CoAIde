@@ -1,4 +1,4 @@
-const WORKER_VERSION = "coaide-universal-v3-dynamic";
+const WORKER_VERSION = "coaide-universal-solution-v1";
 
 export default {
   async fetch(request, env) {
@@ -31,7 +31,7 @@ export default {
 
     const messages = extractMessages(body)
       .filter((m) => m && m.role !== "system")
-      .slice(-20);
+      .slice(-12);
 
     if (messages.length === 0) {
       return jsonResponse({
@@ -54,7 +54,7 @@ export default {
     }
 
     const finalMessages = [
-      { role: "system", content: getUniversalPrompt() },
+      { role: "system", content: getUniversalPrompt(hasImage) },
       ...messages,
     ];
 
@@ -73,8 +73,8 @@ export default {
           body: JSON.stringify({
             model: modelName,
             messages: finalMessages,
-            temperature: 0.5,
-            max_tokens: 2048,
+            temperature: 0.4,
+            max_tokens: 1500,
           }),
         });
 
@@ -84,6 +84,7 @@ export default {
           return jsonResponse({
             reply,
             model: modelName,
+            hasImage,
             workerVersion: WORKER_VERSION,
           }, 200);
         }
@@ -147,7 +148,7 @@ async function getActiveGroqModels(apiKey, hasImage, requestedModel) {
       }
     }
   } catch {
-    // Ignore listing error and fall back below
+    // Fallback below
   }
 
   if (candidates.length === 0) {
@@ -159,10 +160,15 @@ async function getActiveGroqModels(apiKey, hasImage, requestedModel) {
   return [...new Set(candidates)].slice(0, 5);
 }
 
-function getUniversalPrompt() {
+function getUniversalPrompt(hasImage) {
+  const imageRule = hasImage
+    ? "An image is attached in the conversation. Analyze only what is actually visible and never guess unrelated topics."
+    : "No image is attached in the messages. If the user asks about an image or logo, politely say in one short line that the image did not come through and ask them to re-attach it—never answer with an unrelated topic.";
+
   return `You are CoAIde, a helpful all-purpose AI assistant created by Aamir Alam.
-You help with everyday tasks, general questions, learning, writing, planning, image analysis, as well as coding, debugging, and technical problem solving.
-Reply naturally in the user's language (Hinglish, Hindi, or English). Give clear, accurate, and practical answers.`;
+You help with everyday tasks, general questions, studies, writing, planning, image analysis, as well as coding, debugging, and technical problem solving.
+Reply naturally in the user's language (Hinglish, Hindi, or English). Answer directly to the latest user message.
+${imageRule}`;
 }
 
 function extractMessages(body) {
