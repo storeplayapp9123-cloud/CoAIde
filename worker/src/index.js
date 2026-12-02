@@ -1,4 +1,4 @@
-const WORKER_VERSION = "coaide-universal-v1";
+const WORKER_VERSION = "coaide-universal-v2";
 
 export default {
   async fetch(request, env) {
@@ -51,7 +51,6 @@ export default {
         ]
       : [
           "llama-3.1-8b-instant",
-          "qwen/qwen3-32b",
         ];
 
     const finalMessages = [
@@ -61,6 +60,7 @@ export default {
 
     let lastError = "Groq request failed";
     let lastStatus = 502;
+    let failedModel = null;
 
     for (const modelName of modelsToTry) {
       try {
@@ -88,16 +88,18 @@ export default {
           }, 200);
         }
 
+        failedModel = modelName;
         lastError = data?.error?.message || `Groq HTTP ${res.status}`;
         lastStatus = res.status;
       } catch (err) {
+        failedModel = modelName;
         lastError = String(err);
         lastStatus = 502;
       }
     }
 
     return jsonResponse({
-      error: lastError,
+      error: `${lastError} (model: ${failedModel})`,
       triedModels: modelsToTry,
       workerVersion: WORKER_VERSION,
     }, lastStatus);
