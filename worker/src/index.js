@@ -50,11 +50,11 @@ export default {
       Array.isArray(m.content) && m.content.some((part) => part?.type === "image_url")
     );
 
-    const modelToUse = requestedModel || (
-      hasVision
-        ? (env.GROQ_VISION_MODEL || "meta-llama/llama-4-scout-17b-16e-instruct")
-        : (env.GROQ_CHAT_MODEL || "llama-3.3-70b-versatile")
-    );
+    const candidateModels = buildCandidateModels({
+      requestedModel,
+      hasVision,
+      env,
+    });
 
     const systemPrompt = buildSystemPrompt(mode);
     const finalMessages = [
@@ -63,39 +63,82 @@ export default {
     ];
 
     try {
-      const groqResponse = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${env.GROQ_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: modelToUse,
-          messages: finalMessages,
-          temperature: mode === "coding" ? 0.25 : 0.65,
-          max_tokens: maxTokens,
-        }),
-      });
+      let lastErrorData = null;
+      let lastStatus = 502;
 
-      const data = await groqResponse.json();
-      if (!groqResponse.ok) {
-        return jsonResponse({
-          error: data?.error?.message || "Groq API error",
-          details: data,
-        }, groqResponse.status);
+      for (const modelToUse of candidateModels) {
+        const groqResponse = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${env.GROQ_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: modelToUse,
+            messages: finalMessages,
+            temperature: mode === "coding" ? 0.25 : 0.65,
+            max_tokens: maxTokens,
+          }),
+        });
+
+        const data = await groqResponse.json();
+        if (groqResponse.ok) {
+          const replyText = data?.choices?.[0]?.message?.content ?? "";
+          return jsonResponse({
+            reply: replyText,
+            model: modelToUse,
+            usage: data?.usage ?? null,
+          }, 200);
+        }
+
+        lastErrorData = data;
+        lastStatus = groqResponse.status;
+
+        const errMsg = String(data?.error?.message || "").toLowerCase();
+        const isModelMissing =
+          groqResponse.status === 404 ||
+          errMsg.includes("does not exist") ||
+          errMsg.includes("decommissioned") ||
+          errMsg.includes("model");
+
+        if (!isModelMissing) {
+          break;
+        }
       }
 
-      const replyText = data?.choices?.[0]?.message?.content ?? "";
       return jsonResponse({
-        reply: replyText,
-        model: modelToUse,
-        usage: data?.usage ?? null,
-      }, 200);
+        error: lastErrorData?.error?.message || "Groq API error",
+        triedModels: candidateModels,
+        details: lastErrorData,
+      }, lastStatus);
     } catch (err) {
       return jsonResponse({ error: "Upstream request failed", message: String(err) }, 502);
     }
   },
 };
+
+function buildCandidateModels({ requestedModel, hasVision, env }) {
+  const list = [];
+
+  if (requestedModel) list.push(requestedModel);
+
+  if (hasVision) {
+    if (env.GROQ_VISION_MODEL) list.push(env.GROQ_VISION_MODEL);
+    list.push(
+      "meta-llama/llama-4-scout-17b-16e-instruct",
+      "meta-llama/llama-4-maverick-17b-128e-instruct"
+    );
+  } else {
+    if (env.GROQ_CHAT_MODEL) list.push(env.GROQ_CHAT_MODEL);
+    list.push(
+      "llama-3.1-8b-instant",
+      "qwen/qwen3-32b",
+      "llama-3.3-70b-versatile"
+    );
+  }
+
+  return [...new Set(list.filter(Boolean))];
+}
 
 function extractIncomingMessages(body) {
   if (!body || typeof body !== "object") return [];
