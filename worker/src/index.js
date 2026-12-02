@@ -44,6 +44,10 @@ export default {
     const nonSystemMessages = rawMessages.filter((m) => m && m.role !== "system");
     const trimmedMessages = sanitizeAndTrimMessages(nonSystemMessages, 20);
 
+    if (trimmedMessages.length === 0) {
+      return jsonResponse({ error: "Messages array cannot be empty" }, 400);
+    }
+
     const hasVision = trimmedMessages.some((m) =>
       Array.isArray(m.content) && m.content.some((part) => part?.type === "image_url")
     );
@@ -126,7 +130,21 @@ function sanitizeAndTrimMessages(messages, maxCount) {
         cleaned.push({ role, content: text });
       }
     } else if (Array.isArray(msg.content) && msg.content.length > 0) {
-      cleaned.push({ role, content: msg.content });
+      const validParts = [];
+      for (const part of msg.content) {
+        if (!part || typeof part !== "object") continue;
+        if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
+          validParts.push({ type: "text", text: part.text.trim() });
+        } else if (part.type === "image_url" && part.image_url?.url) {
+          validParts.push({
+            type: "image_url",
+            image_url: { url: part.image_url.url },
+          });
+        }
+      }
+      if (validParts.length > 0) {
+        cleaned.push({ role, content: validParts });
+      }
     }
   }
   return cleaned.slice(-maxCount);
