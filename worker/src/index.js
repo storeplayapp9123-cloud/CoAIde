@@ -1,4 +1,4 @@
-const WORKER_VERSION = "coaide-universal-solution-v1";
+const WORKER_VERSION = "coaide-universal-vision-fix";
 
 export default {
   async fetch(request, env) {
@@ -162,8 +162,8 @@ async function getActiveGroqModels(apiKey, hasImage, requestedModel) {
 
 function getUniversalPrompt(hasImage) {
   const imageRule = hasImage
-    ? "An image is attached in the conversation. Analyze only what is actually visible and never guess unrelated topics."
-    : "No image is attached in the messages. If the user asks about an image or logo, politely say in one short line that the image did not come through and ask them to re-attach it—never answer with an unrelated topic.";
+    ? "An image is attached in the conversation. Analyze only what is actually visible and answer the user's question directly."
+    : "No image is attached in the messages. If the user asks about an image, politely say in one short line that the image was not received in the request and ask them to try sending it again.";
 
   return `You are CoAIde, a helpful all-purpose AI assistant created by Aamir Alam.
 You help with everyday tasks, general questions, studies, writing, planning, image analysis, as well as coding, debugging, and technical problem solving.
@@ -171,8 +171,32 @@ Reply naturally in the user's language (Hinglish, Hindi, or English). Answer dir
 ${imageRule}`;
 }
 
+function toImageUrl(raw) {
+  if (!raw) return null;
+  if (typeof raw === "string") {
+    const s = raw.trim();
+    if (!s) return null;
+    if (s.startsWith("data:image/") || s.startsWith("http://") || s.startsWith("https://")) {
+      return s;
+    }
+    // Assume raw base64 JPEG if no prefix
+    if (s.length > 100) {
+      return `data:image/jpeg;base64,${s}`;
+    }
+    return null;
+  }
+  if (typeof raw === "object") {
+    return toImageUrl(raw.url || raw.image_url?.url || raw.base64 || raw.data || raw.uri);
+  }
+  return null;
+}
+
 function extractMessages(body) {
   if (!body || typeof body !== "object") return [];
+
+  const topLevelImageUrl = toImageUrl(
+    body.image || body.image_url || body.imageBase64 || body.base64 || body.attachment
+  );
 
   const list = Array.isArray(body.messages) && body.messages.length > 0
     ? body.messages
@@ -182,7 +206,8 @@ function extractMessages(body) {
 
   if (list) {
     const out = [];
-    for (const item of list) {
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
       if (!item || typeof item !== "object") continue;
 
       const rawRole = String(item.role ?? item.sender ?? "user").toLowerCase();
@@ -194,9 +219,24 @@ function extractMessages(body) {
             : "user";
 
       const rawContent = item.content ?? item.text ?? item.message ?? "";
+      const itemImageUrl = toImageUrl(
+        item.image || item.image_url || item.imageBase64 || item.base64 || item.attachment
+      );
 
       if (typeof rawContent === "string" && rawContent.trim()) {
-        out.push({ role, content: rawContent.trim() });
+        const textVal = rawContent.trim();
+        const attachUrl = itemImageUrl || (i === list.length - 1 && role === "user" ? topLevelImageUrl : null);
+        if (attachUrl) {
+          out.push({
+            role,
+            content: [
+              { type: "text", text: textVal },
+              { type: "image_url", image_url: { url: attachUrl } },
+            ],
+          });
+        } else {
+          out.push({ role, content: textVal });
+        }
       } else if (Array.isArray(rawContent) && rawContent.length > 0) {
         const parts = [];
         for (const p of rawContent) {
@@ -204,8 +244,12 @@ function extractMessages(body) {
           if (p.type === "text" && typeof p.text === "string" && p.text.trim()) {
             parts.push({ type: "text", text: p.text.trim() });
           } else if (p.type === "image_url" && p.image_url?.url) {
-            parts.push({ type: "image_url", image_url: { url: p.image_url.url } });
+            const img = toImageUrl(p.image_url.url);
+            if (img) parts.push({ type: "image_url", image_url: { url: img } });
           }
+        }
+        if (itemImageUrl && !parts.some((x) => x.type === "image_url")) {
+          parts.push({ type: "image_url", image_url: { url: itemImageUrl } });
         }
         if (parts.length > 0) {
           out.push({ role, content: parts });
@@ -217,6 +261,15 @@ function extractMessages(body) {
 
   const single = body.prompt ?? body.message ?? body.text ?? body.query;
   if (typeof single === "string" && single.trim()) {
+    if (topLevelImageUrl) {
+      return [{
+        role: "user",
+        content: [
+          { type: "text", text: single.trim() },
+          { type: "image_url", image_url: { url: topLevelImageUrl } },
+        ],
+      }];
+    }
     return [{ role: "user", content: single.trim() }];
   }
 
