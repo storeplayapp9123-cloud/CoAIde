@@ -1,4 +1,4 @@
-const WORKER_VERSION = "coaide-universal-v2";
+const WORKER_VERSION = "coaide-universal-v3-dynamic";
 
 export default {
   async fetch(request, env) {
@@ -44,14 +44,14 @@ export default {
       Array.isArray(m.content) && m.content.some((part) => part?.type === "image_url")
     );
 
-    const modelsToTry = hasImage
-      ? [
-          "meta-llama/llama-4-scout-17b-16e-instruct",
-          "meta-llama/llama-4-maverick-17b-128e-instruct",
-        ]
-      : [
-          "llama-3.1-8b-instant",
-        ];
+    const modelsToTry = await getActiveGroqModels(env.GROQ_API_KEY, hasImage, body?.model);
+
+    if (modelsToTry.length === 0) {
+      return jsonResponse({
+        error: "No active Groq models returned for this API key",
+        workerVersion: WORKER_VERSION,
+      }, 502);
+    }
 
     const finalMessages = [
       { role: "system", content: getUniversalPrompt() },
@@ -105,6 +105,59 @@ export default {
     }, lastStatus);
   },
 };
+
+async function getActiveGroqModels(apiKey, hasImage, requestedModel) {
+  const candidates = [];
+  if (typeof requestedModel === "string" && requestedModel.trim()) {
+    candidates.push(requestedModel.trim());
+  }
+
+  try {
+    const res = await fetch("https://api.groq.com/openai/v1/models", {
+      headers: {
+        "Authorization": `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+    });
+
+    if (res.ok) {
+      const json = await res.json();
+      const ids = (Array.isArray(json?.data) ? json.data : [])
+        .map((m) => m?.id)
+        .filter((id) => typeof id === "string" && id.trim().length > 0);
+
+      const nonChatKeywords = ["whisper", "distil-whisper", "tts", "playai", "guard", "embed"];
+      const chatIds = ids.filter((id) => {
+        const lower = id.toLowerCase();
+        return !nonChatKeywords.some((k) => lower.includes(k));
+      });
+
+      if (hasImage) {
+        const visionIds = chatIds.filter((id) => {
+          const lower = id.toLowerCase();
+          return lower.includes("scout") || lower.includes("maverick") || lower.includes("vision") || lower.includes("4");
+        });
+        candidates.push(...visionIds, ...chatIds);
+      } else {
+        const preferred = chatIds.filter((id) => {
+          const lower = id.toLowerCase();
+          return lower.includes("llama") || lower.includes("qwen") || lower.includes("gemma") || lower.includes("gpt-oss");
+        });
+        candidates.push(...preferred, ...chatIds);
+      }
+    }
+  } catch {
+    // Ignore listing error and fall back below
+  }
+
+  if (candidates.length === 0) {
+    candidates.push(
+      hasImage ? "meta-llama/llama-4-scout-17b-16e-instruct" : "llama-3.1-8b-instant"
+    );
+  }
+
+  return [...new Set(candidates)].slice(0, 5);
+}
 
 function getUniversalPrompt() {
   return `You are CoAIde, a helpful all-purpose AI assistant created by Aamir Alam.
