@@ -127,7 +127,8 @@ data class ChatMessage(
     val imageUriString: String? = null,
     val fileName: String? = null,
     val isError: Boolean = false,
-    val animate: Boolean = false
+    val animate: Boolean = false,
+    val id: String = UUID.randomUUID().toString()
 )
 
 data class ChatTopicSession(
@@ -277,16 +278,17 @@ private suspend fun loadBitmapFromUriString(context: Context, uriString: String)
         }
     }
 
-private fun welcomeMessage(): ChatMessage = ChatMessage(
+private fun welcomeMessage(animate: Boolean = false): ChatMessage = ChatMessage(
     sender = "CoAIde",
     role = "model",
-    text = "Namaste! Main CoAIde hoon (v3.35.5) — Aamir Alam dwara banaya gaya coding assistant. Naya topic shuru karein ya coding/bug poochein."
+    text = "Namaste! Main CoAIde hoon (v3.35.5) — Aamir Alam dwara banaya gaya coding assistant. Naya topic shuru karein ya coding/bug poochein.",
+    animate = animate
 )
 
 private fun createFreshSession(title: String = "Naya Topic"): ChatTopicSession = ChatTopicSession(
     id = UUID.randomUUID().toString(),
     title = title,
-    messages = listOf(welcomeMessage())
+    messages = listOf(welcomeMessage(animate = true))
 )
 
 private fun messageToJson(msg: ChatMessage): JSONObject = JSONObject()
@@ -1435,7 +1437,7 @@ fun CoAIdeScreen(repo: CoAIdeRepository) {
     }
 }
 
-private val finishedAnimations = HashSet<Int>()
+private val finishedAnimations = HashSet<String>()
 
 @Composable
 private fun ChatBubbleCard(
@@ -1449,15 +1451,14 @@ private fun ChatBubbleCard(
     val isUser = message.role == "user"
     var copied by remember(message.text) { mutableStateOf(false) }
 
-    val textHash = message.text.hashCode()
-    var visibleCount by remember(message.text) {
+    var visibleCount by remember(message.id, message.text) {
         mutableStateOf(
-            if (message.animate && textHash !in finishedAnimations) 0
+            if (message.animate && message.id !in finishedAnimations) 0
             else message.text.length
         )
     }
 
-    LaunchedEffect(message.text) {
+    LaunchedEffect(message.id, message.text) {
         if (message.animate && visibleCount < message.text.length) {
             val total = message.text.length
             val step = maxOf(2, total / 250)
@@ -1468,7 +1469,7 @@ private fun ChatBubbleCard(
                 if (tick % 3 == 0) onProgress()
                 delay(12)
             }
-            finishedAnimations.add(textHash)
+            finishedAnimations.add(message.id)
             onProgress()
         }
     }
