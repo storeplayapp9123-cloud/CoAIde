@@ -1,4 +1,4 @@
-const WORKER_VERSION = "coaide-universal-vision-fix";
+const WORKER_VERSION = "coaide-universal-vision-fix-2";
 
 export default {
   async fetch(request, env) {
@@ -29,7 +29,7 @@ export default {
       return jsonResponse({ error: "Invalid JSON body", workerVersion: WORKER_VERSION }, 400);
     }
 
-    const messages = extractMessages(body)
+    const messages = buildMessages(body)
       .filter((m) => m && m.role !== "system")
       .slice(-12);
 
@@ -189,6 +189,43 @@ function toImageUrl(raw) {
     return toImageUrl(raw.url || raw.image_url?.url || raw.base64 || raw.data || raw.uri);
   }
   return null;
+}
+
+// NAYA: history + current prompt + image ko sahi se jodta hai
+function buildMessages(body) {
+  if (!body || typeof body !== "object") return [];
+
+  const history = extractMessages({
+    messages: body.messages,
+    history: body.history,
+  });
+
+  const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+  const imageUrl = toImageUrl(
+    body.imageBase64 || body.image || body.image_url || body.base64 || body.attachment
+  );
+
+  if (!prompt && !imageUrl) {
+    return history.length ? history : extractMessages(body);
+  }
+
+  // Agar history ka last message user ka hai (current message ki copy), to hata do
+  if (history.length && history[history.length - 1].role === "user") {
+    history.pop();
+  }
+
+  const text = prompt || "Is image ko dekho aur batao isme kya hai.";
+  history.push({
+    role: "user",
+    content: imageUrl
+      ? [
+          { type: "text", text },
+          { type: "image_url", image_url: { url: imageUrl } },
+        ]
+      : text,
+  });
+
+  return history;
 }
 
 function extractMessages(body) {
