@@ -1022,6 +1022,7 @@ fun CoAIdeScreen(repo: CoAIdeRepository) {
                     .background(palette.bg)
                     .statusBarsPadding()
                     .navigationBarsPadding()
+                    .imePadding()
             ) {
                 Surface(
                     color = palette.surface,
