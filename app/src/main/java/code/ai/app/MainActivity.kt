@@ -22,6 +22,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -124,7 +126,8 @@ data class ChatMessage(
     val text: String,
     val imageUriString: String? = null,
     val fileName: String? = null,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val animate: Boolean = false
 )
 
 data class ChatTopicSession(
@@ -1140,6 +1143,9 @@ fun CoAIdeScreen(repo: CoAIdeRepository) {
                             palette = palette,
                             onCopy = { textToCopy ->
                                 clipboardManager.setText(AnnotatedString(textToCopy))
+                            },
+                            onProgress = {
+                                if (autoScrollEnabled) listState.scrollBy(2000f)
                             }
                         )
                     }
@@ -1403,7 +1409,7 @@ fun CoAIdeScreen(repo: CoAIdeRepository) {
                                         result.onSuccess { reply ->
                                             appendMessageToSession(
                                                 sessionId = targetSessionId,
-                                                msg = ChatMessage("CoAIde", "model", reply)
+                                                msg = ChatMessage("CoAIde", "model", reply, animate = true)
                                             )
                                         }.onFailure { err ->
                                             appendMessageToSession(
@@ -1429,16 +1435,45 @@ fun CoAIdeScreen(repo: CoAIdeRepository) {
     }
 }
 
+private val finishedAnimations = HashSet<Int>()
+
 @Composable
 private fun ChatBubbleCard(
     message: ChatMessage,
     compact: Boolean,
     palette: CoAIdePalette,
-    onCopy: (String) -> Unit
+    onCopy: (String) -> Unit,
+    onProgress: suspend () -> Unit = {}
 ) {
     val context = LocalContext.current
     val isUser = message.role == "user"
     var copied by remember(message.text) { mutableStateOf(false) }
+
+    val textHash = message.text.hashCode()
+    var visibleCount by remember(message.text) {
+        mutableStateOf(
+            if (message.animate && textHash !in finishedAnimations) 0
+            else message.text.length
+        )
+    }
+
+    LaunchedEffect(message.text) {
+        if (message.animate && visibleCount < message.text.length) {
+            val total = message.text.length
+            val step = maxOf(2, total / 250)
+            var tick = 0
+            while (visibleCount < total) {
+                visibleCount = minOf(total, visibleCount + step)
+                tick++
+                if (tick % 3 == 0) onProgress()
+                delay(12)
+            }
+            finishedAnimations.add(textHash)
+            onProgress()
+        }
+    }
+
+    val shownText = message.text.take(visibleCount)
     var loadedBitmap by remember(message.imageUriString) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(message.imageUriString) {
@@ -1535,7 +1570,7 @@ private fun ChatBubbleCard(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 SelectionContainer {
-                    val parts = remember(message.text) { parseMessageParts(message.text) }
+                    val parts = remember(shownText) { parseMessageParts(shownText) }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         parts.forEach { part ->
                             when (part) {
