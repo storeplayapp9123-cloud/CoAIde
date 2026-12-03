@@ -1,12 +1,14 @@
-const WORKER_VERSION = "coaide-universal-vision-fix-2";
+const WORKER_VERSION = "coaide-limits-1";
+
+const MAX_BODY_CHARS = 5_000_000; // image base64 ke liye (~3.7MB)
+const MAX_TEXT_CHARS = 8000;      // har message ka text
+const MAX_IMAGES = 1;             // ek request mein 1 image
+const MAX_TOKENS = 1024;
 
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
-      return new Response(null, {
-        status: 204,
-        headers: corsHeaders(),
-      });
+      return new Response(null, { status: 204, headers: corsHeaders() });
     }
 
     if (request.method !== "POST") {
@@ -22,16 +24,36 @@ export default {
       return jsonResponse({ error: "GROQ_API_KEY missing in Worker", workerVersion: WORKER_VERSION }, 500);
     }
 
+    // Rate limit per IP
+    if (env.RATE_LIMITER) {
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      const { success } = await env.RATE_LIMITER.limit({ key: ip });
+      if (!success) {
+        return jsonResponse({
+          error: "Bahut zyada requests. 1 minute baad try karo.",
+          workerVersion: WORKER_VERSION,
+        }, 429);
+      }
+    }
+
+    // Body size limit
+    const raw = await request.text();
+    if (raw.length > MAX_BODY_CHARS) {
+      return jsonResponse({ error: "Request bahut badi hai", workerVersion: WORKER_VERSION }, 413);
+    }
+
     let body;
     try {
-      body = await request.json();
+      body = JSON.parse(raw);
     } catch {
       return jsonResponse({ error: "Invalid JSON body", workerVersion: WORKER_VERSION }, 400);
     }
 
-    const messages = buildMessages(body)
-      .filter((m) => m && m.role !== "system")
-      .slice(-12);
+    const messages = limitMessages(
+      buildMessages(body)
+        .filter((m) => m && m.role !== "system")
+        .slice(-12)
+    );
 
     if (messages.length === 0) {
       return jsonResponse({
@@ -74,7 +96,7 @@ export default {
             model: modelName,
             messages: finalMessages,
             temperature: 0.4,
-            max_tokens: 1500,
+            max_tokens: MAX_TOKENS,
           }),
         });
 
@@ -191,7 +213,7 @@ function toImageUrl(raw) {
   return null;
 }
 
-// NAYA: history + current prompt + image ko sahi se jodta hai
+// History + current prompt + image ko sahi se jodta hai
 function buildMessages(body) {
   if (!body || typeof body !== "object") return [];
 
@@ -311,6 +333,30 @@ function extractMessages(body) {
   }
 
   return [];
+}
+
+// Text length aur image count limit (latest image rakhta hai)
+function limitMessages(messages) {
+  let imagesLeft = MAX_IMAGES;
+  const out = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (typeof m.content === "string") {
+      out.push({ ...m, content: m.content.slice(0, MAX_TEXT_CHARS) });
+    } else if (Array.isArray(m.content)) {
+      const parts = [];
+      for (const p of m.content) {
+        if (p.type === "text") {
+          parts.push({ ...p, text: p.text.slice(0, MAX_TEXT_CHARS) });
+        } else if (p.type === "image_url" && imagesLeft > 0) {
+          parts.push(p);
+          imagesLeft--;
+        }
+      }
+      if (parts.length) out.push({ ...m, content: parts });
+    }
+  }
+  return out.reverse();
 }
 
 function corsHeaders() {
