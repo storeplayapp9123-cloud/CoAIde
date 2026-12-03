@@ -574,7 +574,13 @@ fun CoAIdeScreen(repo: CoAIdeRepository) {
     val initialPair = remember { loadTopicSessions(context) }
     val sessions = remember {
         mutableStateListOf<ChatTopicSession>().apply {
-            addAll(initialPair.first)
+            addAll(
+                initialPair.first.map { s ->
+                    if (s.messages.none { it.role == "user" }) {
+                        s.copy(messages = listOf(welcomeMessage(animate = true)))
+                    } else s
+                }
+            )
         }
     }
     var activeSessionId by remember { mutableStateOf(initialPair.second) }
@@ -704,6 +710,12 @@ fun CoAIdeScreen(repo: CoAIdeRepository) {
             s.messages.none { it.role == "user" }
         }
         if (existingEmpty != null) {
+            val emptyIdx = sessions.indexOfFirst { it.id == existingEmpty.id }
+            if (emptyIdx >= 0) {
+                sessions[emptyIdx] = existingEmpty.copy(
+                    messages = listOf(welcomeMessage(animate = true))
+                )
+            }
             activeSessionId = existingEmpty.id
             saveTopicSessions(context, sessions, activeSessionId)
             return
