@@ -1,3 +1,8 @@
 name = "coaide-api"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
+
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }
