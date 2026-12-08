@@ -1,4 +1,4 @@
-const WORKER_VERSION = "coaide-limits-1";
+const WORKER_VERSION = "coaide-limits-2";
 
 const MAX_BODY_CHARS = 5_000_000; // image base64 ke liye (~3.7MB)
 const MAX_TEXT_CHARS = 8000;      // har message ka text
@@ -94,7 +94,8 @@ export default {
           },
           body: JSON.stringify({
             model: modelName,
-            messages: finalMessages,
+            // Vision model ko array chalega, text model ko sirf string
+            messages: isVisionModel(modelName) ? finalMessages : flattenToText(finalMessages),
             temperature: 0.4,
             max_tokens: MAX_TOKENS,
           }),
@@ -129,10 +130,18 @@ export default {
   },
 };
 
+function isVisionModel(id) {
+  const l = String(id).toLowerCase();
+  return l.includes("scout") || l.includes("maverick") || l.includes("vision");
+}
+
 async function getActiveGroqModels(apiKey, hasImage, requestedModel) {
   const candidates = [];
+
   if (typeof requestedModel === "string" && requestedModel.trim()) {
-    candidates.push(requestedModel.trim());
+    const req = requestedModel.trim();
+    // Image ho to sirf vision model hi allow
+    if (!hasImage || isVisionModel(req)) candidates.push(req);
   }
 
   try {
@@ -156,11 +165,8 @@ async function getActiveGroqModels(apiKey, hasImage, requestedModel) {
       });
 
       if (hasImage) {
-        const visionIds = chatIds.filter((id) => {
-          const lower = id.toLowerCase();
-          return lower.includes("scout") || lower.includes("maverick") || lower.includes("vision") || lower.includes("4");
-        });
-        candidates.push(...visionIds, ...chatIds);
+        // Sirf vision models, koi text model fallback nahi
+        candidates.push(...chatIds.filter(isVisionModel));
       } else {
         const preferred = chatIds.filter((id) => {
           const lower = id.toLowerCase();
@@ -180,6 +186,19 @@ async function getActiveGroqModels(apiKey, hasImage, requestedModel) {
   }
 
   return [...new Set(candidates)].slice(0, 5);
+}
+
+// Text-only models ke liye content ko string bana deta hai
+function flattenToText(messages) {
+  return messages.map((m) => {
+    if (typeof m.content === "string") return m;
+    const text = (Array.isArray(m.content) ? m.content : [])
+      .filter((p) => p?.type === "text")
+      .map((p) => p.text)
+      .join("\n");
+    const hadImage = Array.isArray(m.content) && m.content.some((p) => p?.type === "image_url");
+    return { ...m, content: text + (hadImage ? "\n[image attached]" : "") };
+  });
 }
 
 function getUniversalPrompt(hasImage) {
