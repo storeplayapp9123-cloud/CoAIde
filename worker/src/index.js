@@ -1,9 +1,17 @@
-const WORKER_VERSION = "coaide-limits-2";
+const WORKER_VERSION = "coaide-auto-1";
 
 const MAX_BODY_CHARS = 5_000_000; // image base64 ke liye (~3.7MB)
 const MAX_TEXT_CHARS = 8000;      // har message ka text
 const MAX_IMAGES = 1;             // ek request mein 1 image
 const MAX_TOKENS = 1024;
+const MODELS_CACHE_MS = 5 * 60 * 1000; // live model list 5 min cache
+
+// Auto model selection: upar wala pehle try hoga, jo available hoga wahi use hoga
+const VISION_PRIORITY = ["qwen3.6", "qwen3-vl", "maverick", "scout", "llama-4", "vision", "pixtral"];
+const TEXT_PRIORITY = ["gpt-oss-120b", "qwen3.6", "gpt-oss-20b", "llama-3.3", "kimi", "llama", "qwen", "gemma"];
+const NON_CHAT_KEYWORDS = ["whisper", "tts", "playai", "orpheus", "guard", "safeguard", "embed"];
+
+let modelsCache = { at: 0, ids: [] };
 
 export default {
   async fetch(request, env) {
@@ -66,11 +74,14 @@ export default {
       Array.isArray(m.content) && m.content.some((part) => part?.type === "image_url")
     );
 
-    const modelsToTry = await getActiveGroqModels(env.GROQ_API_KEY, hasImage, body?.model);
+    // AUTO: app jo model bheje usse ignore, Groq ki live list se best available model
+    const modelsToTry = await getAutoModels(env.GROQ_API_KEY, hasImage);
 
     if (modelsToTry.length === 0) {
       return jsonResponse({
-        error: "No active Groq models returned for this API key",
+        error: hasImage
+          ? "Abhi koi vision model available nahi hai. Bina image ke try karo."
+          : "No active Groq models returned for this API key",
         workerVersion: WORKER_VERSION,
       }, 502);
     }
@@ -86,6 +97,7 @@ export default {
 
     for (const modelName of modelsToTry) {
       try {
+        const vision = isVisionModel(modelName);
         const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
           method: "POST",
           headers: {
@@ -95,7 +107,7 @@ export default {
           body: JSON.stringify({
             model: modelName,
             // Vision model ko array chalega, text model ko sirf string
-            messages: isVisionModel(modelName) ? finalMessages : flattenToText(finalMessages),
+            messages: vision ? finalMessages : flattenToText(finalMessages),
             temperature: 0.4,
             max_tokens: MAX_TOKENS,
           }),
@@ -112,6 +124,7 @@ export default {
           }, 200);
         }
 
+        // Koi bhi error aaye (404 model band, 429 limit, etc.) to agla model try
         failedModel = modelName;
         lastError = data?.error?.message || `Groq HTTP ${res.status}`;
         lastStatus = res.status;
@@ -130,20 +143,30 @@ export default {
   },
 };
 
-function isVisionModel(id) {
+function isChatModel(id) {
   const l = String(id).toLowerCase();
-  return l.includes("scout") || l.includes("maverick") || l.includes("vision");
+  return !NON_CHAT_KEYWORDS.some((k) => l.includes(k));
 }
 
-async function getActiveGroqModels(apiKey, hasImage, requestedModel) {
-  const candidates = [];
+function isVisionModel(id) {
+  const l = String(id).toLowerCase();
+  return VISION_PRIORITY.some((k) => l.includes(k));
+}
 
-  if (typeof requestedModel === "string" && requestedModel.trim()) {
-    const req = requestedModel.trim();
-    // Image ho to sirf vision model hi allow
-    if (!hasImage || isVisionModel(req)) candidates.push(req);
+// Priority list ke hisaab se models sort karta hai
+function rankByPriority(ids, priority) {
+  const rank = (id) => {
+    const l = id.toLowerCase();
+    const idx = priority.findIndex((k) => l.includes(k));
+    return idx === -1 ? 999 : idx;
+  };
+  return [...ids].sort((a, b) => rank(a) - rank(b));
+}
+
+async function fetchLiveModelIds(apiKey) {
+  if (modelsCache.ids.length && Date.now() - modelsCache.at < MODELS_CACHE_MS) {
+    return modelsCache.ids;
   }
-
   try {
     const res = await fetch("https://api.groq.com/openai/v1/models", {
       headers: {
@@ -151,41 +174,32 @@ async function getActiveGroqModels(apiKey, hasImage, requestedModel) {
         "Content-Type": "application/json",
       },
     });
-
-    if (res.ok) {
-      const json = await res.json();
-      const ids = (Array.isArray(json?.data) ? json.data : [])
-        .map((m) => m?.id)
-        .filter((id) => typeof id === "string" && id.trim().length > 0);
-
-      const nonChatKeywords = ["whisper", "distil-whisper", "tts", "playai", "guard", "embed"];
-      const chatIds = ids.filter((id) => {
-        const lower = id.toLowerCase();
-        return !nonChatKeywords.some((k) => lower.includes(k));
-      });
-
-      if (hasImage) {
-        // Sirf vision models, koi text model fallback nahi
-        candidates.push(...chatIds.filter(isVisionModel));
-      } else {
-        const preferred = chatIds.filter((id) => {
-          const lower = id.toLowerCase();
-          return lower.includes("llama") || lower.includes("qwen") || lower.includes("gemma") || lower.includes("gpt-oss");
-        });
-        candidates.push(...preferred, ...chatIds);
-      }
-    }
+    if (!res.ok) return modelsCache.ids;
+    const json = await res.json();
+    const ids = (Array.isArray(json?.data) ? json.data : [])
+      .filter((m) => m?.active !== false)
+      .map((m) => m?.id)
+      .filter((id) => typeof id === "string" && id.trim().length > 0)
+      .filter(isChatModel);
+    if (ids.length) modelsCache = { at: Date.now(), ids };
+    return ids;
   } catch {
-    // Fallback below
+    return modelsCache.ids;
+  }
+}
+
+async function getAutoModels(apiKey, hasImage) {
+  const ids = await fetchLiveModelIds(apiKey);
+
+  let candidates;
+  if (hasImage) {
+    // Image ho to sirf vision-capable models (text model ko image bhejna error deta hai)
+    candidates = rankByPriority(ids.filter(isVisionModel), VISION_PRIORITY);
+  } else {
+    candidates = rankByPriority(ids, TEXT_PRIORITY);
   }
 
-  if (candidates.length === 0) {
-    candidates.push(
-      hasImage ? "meta-llama/llama-4-scout-17b-16e-instruct" : "llama-3.1-8b-instant"
-    );
-  }
-
-  return [...new Set(candidates)].slice(0, 5);
+  return [...new Set(candidates)].slice(0, 6);
 }
 
 // Text-only models ke liye content ko string bana deta hai
