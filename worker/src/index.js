@@ -1,4 +1,4 @@
-const WORKER_VERSION = "coaide-auto-1";
+const WORKER_VERSION = "coaide-auto-2";
 
 const MAX_BODY_CHARS = 5_000_000; // image base64 ke liye (~3.7MB)
 const MAX_TEXT_CHARS = 8000;      // har message ka text
@@ -7,8 +7,8 @@ const MAX_TOKENS = 1024;
 const MODELS_CACHE_MS = 5 * 60 * 1000; // live model list 5 min cache
 
 // Auto model selection: upar wala pehle try hoga, jo available hoga wahi use hoga
-const VISION_PRIORITY = ["qwen3.6", "qwen3-vl", "maverick", "scout", "llama-4", "vision", "pixtral"];
-const TEXT_PRIORITY = ["gpt-oss-120b", "qwen3.6", "gpt-oss-20b", "llama-3.3", "kimi", "llama", "qwen", "gemma"];
+const VISION_PRIORITY = ["qwen3.", "qwen3-vl", "maverick", "scout", "llama-4", "vision", "pixtral"];
+const TEXT_PRIORITY = ["gpt-oss-120b", "qwen3.", "gpt-oss-20b", "llama-3.3", "kimi", "llama", "qwen", "gemma"];
 const NON_CHAT_KEYWORDS = ["whisper", "tts", "playai", "orpheus", "guard", "safeguard", "embed"];
 
 let modelsCache = { at: 0, ids: [] };
